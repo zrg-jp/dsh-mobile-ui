@@ -1,80 +1,14 @@
-// docs/spec.md の §4.5（FAB とヘッダ・右パネル）、§6（セーフエリアの実測）、§5.3（ターミナルのタッチ）を検査する。
+// docs/spec.md の §4.5（右パネルからの戻り）、§6（セーフエリアの実測）、§5.3（ターミナルのタッチ）を検査する。
 // 見出しの [§n] は spec の節番号。client.test.mjs と分けるのは、並行ブランチとの競合を減らすため。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mount, touchStart } from "./harness.mjs";
 
 const cssOf = (h) => h.document.querySelector("style[data-plugin=dsh-mobile-ui]").textContent;
-const fabOf = (h) => h.document.querySelector(".dsh-mobile-ui-fab");
 
-// ---- §4.5 FAB とヘッダ（issue #12）----
+// ---- §4.5 右パネルからの戻り（issue #12）----
 
-test("[§4.5 FabClearsHeader] PHONE で閉の frame に --dsh-frame-leading-clearance を与え、開では与えない", async () => {
-	const h = mount();
-	await h.flush();
-	const value = () => h.window.getComputedStyle(h.el("frame")).getPropertyValue("--dsh-frame-leading-clearance").trim();
-	assert.equal(value(), "calc(56px + env(safe-area-inset-left))");
-	// 子孫（会話ヘッダの titleRow）への継承は CSS の仕様による。happy-dom 20.14.6 はカスタムプロパティを
-	// 継承しないため検査しない（実機で確認する）。
-	h.ctx.layout.toggleSidebar();
-	await h.flush();
-	assert.equal(value(), "", "開（ドロワー表示中は FAB が無い）では与えない");
-	h.close();
-	// PHONE 外（768px 以上）では DSH の既定（darwin 以外は未定義）に任せる。
-	const t = mount({ width: 900 });
-	assert.equal(t.window.getComputedStyle(t.el("frame")).getPropertyValue("--dsh-frame-leading-clearance").trim(), "");
-	t.close();
-});
-
-test("[§4.5 FabClearsHeader] PWA では #root が inset 分の padding を持つので inset を足さない", async () => {
-	const h = mount({ displayMode: "standalone" });
-	const css = cssOf(h);
-	// happy-dom は display-mode を CSS のカスケードで評価しないため、規則の構造で検査する。
-	assert.match(css, /@media \(max-width:767px\) and \(display-mode:standalone\),\(max-width:767px\) and \(display-mode:fullscreen\)\{\[data-sidebar-collapsed\]:has\(> \[data-rightbar-col\]\)\{--dsh-frame-leading-clearance:56px;\}\}/);
-	h.close();
-});
-
-test("[§4.5 FabHiddenWhileRightPanel] 右パネル展開中は body[data-dsh-mobile-right=open] になり FAB を隠す", async () => {
-	const h = mount();
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileRight, "closed");
-	assert.equal(h.window.getComputedStyle(fabOf(h)).display, "flex");
-	h.setRightPanel(true);
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileRight, "open");
-	assert.equal(h.window.getComputedStyle(fabOf(h)).display, "none");
-	// 畳むと戻る。
-	h.setRightPanel(false);
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileRight, "closed");
-	assert.equal(h.window.getComputedStyle(fabOf(h)).display, "flex");
-	h.close();
-});
-
-test("[§4.5 FabHiddenWhileRightPanel] 判定は isExpanded()。背景の隠れたパネルの属性だけでは隠さない", async () => {
-	const h = mount();
-	await h.flush();
-	// 公開サービスは畳まれていると言うが、DOM には別セッションの開いたパネル（hidden の中）がある。
-	const bg = h.document.createElement("div");
-	bg.hidden = true;
-	bg.innerHTML = "<div data-sidebar-right-open></div>";
-	h.el("right").append(bg);
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileRight, "closed");
-	// 起動時に展開済みでも同期する。
-	const t = mount({ rightExpanded: true });
-	t.setRightExpanded(true);
-	t.el("right").setAttribute("data-x", "");
-	t.setRightPanel(true);
-	await t.flush();
-	assert.equal(t.document.body.dataset.dshMobileRight, "open");
-	t.dispose();
-	assert.equal(t.document.body.dataset.dshMobileRight, undefined, "dispose で外す");
-	t.close();
-	h.close();
-});
-
-test("[§4.5] 右パネル展開中も左端からの右スワイプで畳める（FAB を隠した後の戻り道）", async () => {
+test("[§4.5] 右パネル展開中も左端からの右スワイプで畳める（本体の閉じるボタン以外の戻り道）", async () => {
 	const h = mount();
 	h.setRightPanel(true);
 	await h.flush();
@@ -175,6 +109,28 @@ test("[§5.3 TerminalTapFocuses] ターミナルのタップで helper textarea 
 	const h = mount({ terminal: true });
 	drag(h, h.el("xrows"), [[100, 100]]);
 	assert.equal(h.document.activeElement, h.el("xinput"));
+	h.close();
+});
+
+test("[§5.3 TerminalHelperTextarea16px] ターミナルの helper textarea だけに COARSE 限定で 16px を保証する（T856 R1。本体の入力 16px の対象外）", async () => {
+	// 0.3.0-rc.4 の sidebar-terminal は xterm.css（font-size なし）と .root の 13px だけで、この textarea に 16px を当てない。
+	// 本プラグインがタップで focus() するたびに iOS が自動ズームするのを防ぐ。
+	const h = mount({ terminal: true });
+	const css = cssOf(h);
+	const coarse = [...css.matchAll(/@media \(max-width:1023px\) and \(pointer:coarse\)\{([^@]*)\}/g)].map((m) => m[1]).join("\n");
+	const rule = "[data-sidebar-terminal] textarea.xterm-helper-textarea{font-size:16px !important;}";
+	assert.ok(coarse.includes(rule), "COARSE の media 内にある");
+	assert.equal(css.split(rule).length - 1, 1, "1 回だけ");
+	// 実要素へ当たること（media を外した規則で確かめる）。ほかの textarea・入力欄には当たらない。
+	const style = h.document.createElement("style");
+	style.textContent = rule;
+	h.document.head.append(style);
+	h.el("center").insertAdjacentHTML("beforeend", '<input id="in"><div id="ed" contenteditable="true" data-lexical-editor="true"></div>');
+	// happy-dom の既定の font-size は 16px なので、触られていないことが見えるよう 13px にしておく。
+	for (const id of ["ta", "in", "ed", "xinput"]) h.el(id).style.fontSize = "13px";
+	const size = (id) => h.window.getComputedStyle(h.el(id)).fontSize;
+	assert.equal(size("xinput"), "16px", "ターミナルの helper textarea（!important は inline の 13px にも勝つ）");
+	for (const id of ["ta", "in", "ed"]) assert.notEqual(size(id), "16px", `${id}: 本体の担当なので触れない`);
 	h.close();
 });
 

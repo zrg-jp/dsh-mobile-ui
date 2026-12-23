@@ -86,14 +86,13 @@ test("[§7 DisposeRestoresDom] 各状態を作ってから dispose すると、D
 	}
 });
 
-test("[§7 DisposeRestoresDom] DSH が先に付けていた sidebarCol の inert は dispose 後も残る", async () => {
-	const h = mount({ beforeApply: ({ document }) => { document.getElementById("side").setAttribute("inert", ""); } });
+test("[§7 DisposeRestoresDom] DSH が付けていた sidebarCol の inert は、本プラグインが触れず dispose 後も残る", async () => {
+	// 閉のドロワーでは本体が sidebarCol を inert にする（harness が再現）。本プラグインは外さず、dispose でも残す。
+	const h = mount();
 	await h.flush();
-	assert.equal(h.el("side").hasAttribute("inert"), true, "PHONE ∧ 閉");
-	h.ctx.layout.toggleSidebar();
-	await h.flush();
+	assert.equal(h.el("side").hasAttribute("inert"), true, "mount 後も DSH の inert のまま");
 	h.dispose();
-	assert.equal(h.el("side").hasAttribute("inert"), true, "元の inert へ戻す（false にしない）");
+	assert.equal(h.el("side").hasAttribute("inert"), true, "dispose でも残る");
 	h.close();
 });
 
@@ -111,45 +110,6 @@ test("[§7 DisposeRestoresDom] mount 前に空の style 属性があれば残し
 		assert.equal(h.document.documentElement.getAttribute("style"), pre, JSON.stringify(pre));
 		h.close();
 	}
-});
-
-test("[§7 ConditionLossRestores] PHONE を外れると sidebarCol の inert を元の値へ戻す（DSH の inert を消さない）", async () => {
-	const h = mount();
-	await h.flush();
-	assert.equal(h.el("side").hasAttribute("inert"), true);
-	h.setViewport({ width: 900 });
-	await h.flush();
-	assert.equal(h.el("side").hasAttribute("inert"), false, "元に無ければ外す");
-	h.close();
-	// DSH が先に inert を付けていた場合、PHONE 外（768px 以上）でもそれを外さない。
-	const t = mount({ width: 900, beforeApply: ({ document }) => { document.getElementById("side").setAttribute("inert", ""); } });
-	await t.flush();
-	assert.equal(t.el("side").hasAttribute("inert"), true, "PHONE 外の起動で DSH の inert を消さない");
-	t.setViewport({ width: 390 });
-	await t.flush();
-	t.ctx.layout.toggleSidebar();
-	await t.flush();
-	assert.equal(t.el("side").hasAttribute("inert"), true, "PHONE ∧ 開 でも、元の inert は本プラグインの管轄外");
-	t.setViewport({ width: 900 });
-	await t.flush();
-	assert.equal(t.el("side").hasAttribute("inert"), true);
-	t.close();
-});
-
-test("[§7 ConditionLossRestores] frame が作り直されたら、前の sidebarCol に付けた inert を外す", async () => {
-	const h = mount();
-	await h.flush();
-	const oldSide = h.el("side");
-	assert.equal(oldSide.hasAttribute("inert"), true);
-	// DSH が AppFrame を描き直した（sidebarCol が別の要素になった）。旧要素は DOM から外れず別の場所へ移る場合もある。
-	const fresh = h.document.createElement("div");
-	fresh.id = "side2";
-	h.el("frame").replaceChild(fresh, oldSide);
-	h.document.body.append(oldSide);
-	await h.flush();
-	assert.equal(fresh.hasAttribute("inert"), true, "新しい sidebarCol を閉時 inert に");
-	assert.equal(oldSide.hasAttribute("inert"), false, "旧 sidebarCol から外す");
-	h.close();
 });
 
 test("[§7 ConditionLossRestores] COARSE を外れると --dsh-mobile-vv* を外し、戻ったら今の値で付け直す（KI-6）", async () => {
