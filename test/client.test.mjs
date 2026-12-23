@@ -6,171 +6,127 @@ import { mount, swipe, touchStart } from "./harness.mjs";
 
 const open = async (h) => { h.ctx.layout.toggleSidebar(); await h.flush(); };
 
-test("[§4.2] body 属性・inert・aria-expanded が開閉に同期する", async () => {
+// ---- §4.1 ドロワーは本体（DSH 0.2.2-rc.1 以降）が提供する。本プラグインは持たず、干渉もしない（ADR-20261223-1900）----
+test("[§4.1 DelegatedToCore] 注入 CSS にドロワー・FAB・バックドロップ・列の上書き・汎用の入力 16px を持たない", async () => {
 	const h = mount();
+	const css = h.document.querySelector("style[data-plugin=dsh-mobile-ui]").textContent;
+	assert.doesNotMatch(css, /first-child/, "frame の先頭子要素への規則（本体のマスクに当たる）");
+	assert.doesNotMatch(css, /grid-template-columns/, "frame の列の上書き");
+	assert.doesNotMatch(css, /dsh-mobile-ui-fab|::after|\[data-side\]/, "FAB・バックドロップ・DragHandle の規則");
+	// 入力 16px は本体が @media (pointer:coarse) で指定する。残すのはターミナルの helper textarea 1 要素だけ（§6 TerminalHelperTextarea16px）。
+	const fontSizes = [...css.matchAll(/[^{}]*\{[^{}]*font-size[^{}]*\}/g)].map((m) => m[0]);
+	assert.deepEqual(fontSizes, ["[data-sidebar-terminal] textarea.xterm-helper-textarea{font-size:16px !important;}"], "font-size を指定する規則");
+	assert.doesNotMatch(css, /dsh-frame-leading-clearance/, "本体が定める見出しの席");
+	assert.doesNotMatch(css, /data-sidebar-(drawer|mask|collapsed)/, "本体のドロワーの属性を条件にした規則（開時だけ効く干渉を含む）");
+	assert.equal(h.document.querySelector(".dsh-mobile-ui-fab"), null);
+	h.close();
+});
+
+/** 要素の属性を { 名前: 値 } にする（happy-dom の getAttributeNames）。 */
+const attrsOf = (el) => Object.fromEntries(el.getAttributeNames().map((n) => [n, el.getAttribute(n)]));
+const CORE_IDS = ["mask", "side", "dialog", "center", "right", "handle", "frame"];
+const snapshot = (document) => ({
+	...Object.fromEntries(CORE_IDS.map((id) => [id, attrsOf(document.getElementById(id))])),
+	body: attrsOf(document.body)
+});
+
+test("[§4.1 NoInterferenceWithCore] 本体のドロワー DOM（先頭が mask）に位置・サイズ・属性を書かず、開閉の操作も奪わない", async () => {
+	// 適用前（本体だけの状態）の DOM を記録し、適用後・開いた後に本プラグインが何も足していないことを比べる。
+	let pristine = null;
+	const h = mount({ beforeApply: ({ document }) => { pristine = snapshot(document); } });
 	await h.flush();
-	const fab = h.document.querySelector(".dsh-mobile-ui-fab");
-	assert.equal(h.document.body.dataset.dshMobileSidebar, "closed");
-	assert.equal(h.el("side").inert, true);
+	// happy-dom は (pointer:coarse) の media を評価しないため、注入 CSS の @media を外した版も重ねて、COARSE のときの規則を検査する。
+	const css = h.document.querySelector("style[data-plugin=dsh-mobile-ui]").textContent;
+	const unwrapped = css.replace(/@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\}/g, "$1");
+	assert.doesNotMatch(unwrapped, /@media/, "テストの前提: media を外せている");
+	const probe = h.document.createElement("style");
+	probe.textContent = unwrapped;
+	h.document.head.append(probe);
+	const noStyleOverride = (state) => {
+		for (const id of ["mask", "side", "dialog", "frame"]) {
+			const cs = h.window.getComputedStyle(h.el(id));
+			assert.notEqual(cs.position, "fixed", `${state} ${id}: 位置を fixed にしない`);
+			assert.equal(cs.width === "" || !/vw|min\(/.test(cs.width), true, `${state} ${id}: 幅を上書きしない`);
+			assert.equal(cs.zIndex === "" || cs.zIndex === "auto", true, `${state} ${id}: z-index を上書きしない`);
+			assert.equal(cs.transform === "" || cs.transform === "none", true, `${state} ${id}: transform を上書きしない`);
+		}
+	};
+	// 閉: 適用しただけでは、本体の DOM（body を含む）の属性は適用前と完全に同じ。
+	assert.deepEqual(snapshot(h.document), pristine, "適用後（閉）");
+	noStyleOverride("閉");
+	// 開: 変わるのは本体が書く属性だけ（frame の data-sidebar-collapsed、dialog の aria-modal、sidebarCol の inert、背面の inert）。
 	await open(h);
-	assert.equal(h.document.body.dataset.dshMobileSidebar, "open");
-	assert.equal(h.el("side").inert, false);
-	assert.equal(fab.getAttribute("aria-expanded"), "true");
-	h.close();
-});
-
-test("[§4.2] PHONE でなければ閉でも inert にしない", async () => {
-	const h = mount({ width: 900 });
-	await h.flush();
-	assert.equal(h.el("side").inert, false);
-	h.close();
-});
-
-test("[§3 SafeDegrade] frame が無ければ body=none で FAB 非表示", async () => {
-	const h = mount({ withFrame: false });
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileSidebar, "none");
-	h.close();
-});
-
-test("[§4.1] PHONE ではサイドバーが fixed のドロワー、DragHandle 非表示", async () => {
-	const h = mount();
-	const cs = h.window.getComputedStyle(h.el("side"));
-	assert.equal(cs.position, "fixed");
-	assert.equal(h.window.getComputedStyle(h.el("handle")).display, "none");
-	h.close();
-});
-
-test("[§4.1] prefers-reduced-motion では開閉どちらも transition を無効にする（KI-3）", async () => {
-	// happy-dom は詳細度とメディア（幅・reduced-motion）を考慮して computed style を解く。
-	const h = mount({ reducedMotion: true });
-	assert.equal(h.window.getComputedStyle(h.el("side")).transition, "none", "閉");
-	await open(h);
-	assert.equal(h.window.getComputedStyle(h.el("side")).transition, "none", "開");
-	h.close();
-	// 対照: 既定では閉じる側に visibility の遅延付き transition がある（検査が効いていることの確認）。
-	const n = mount();
-	assert.match(n.window.getComputedStyle(n.el("side")).transition, /visibility 0s \.25s/);
-	n.close();
-});
-
-test("[§4.3] FAB click で開く", async () => {
-	const h = mount();
-	h.document.querySelector(".dsh-mobile-ui-fab").click();
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileSidebar, "open");
-	h.close();
-});
-
-test("[§4.3] バックドロップ相当（frame 内・drawer 外）の pointerdown で閉じ、drawer 内では閉じない", async () => {
-	const h = mount();
-	await open(h);
-	h.el("side-btn").dispatchEvent(new h.window.PointerEvent("pointerdown", { bubbles: true }));
-	assert.equal(h.calls.toggleSidebar, 1);
+	const opened = snapshot(h.document);
+	const { "data-sidebar-collapsed": _c, ...frameOpen } = opened.frame;
+	const { "data-sidebar-collapsed": _p, ...framePristine } = pristine.frame;
+	assert.deepEqual(frameOpen, framePristine, "frame（data-sidebar-collapsed 以外）");
+	const { inert: _i, ...sidePristine } = pristine.side;
+	assert.deepEqual(opened.side, sidePristine, "sidebarCol: 開時は本体が inert を外す。他は適用前のまま");
+	assert.deepEqual(opened.dialog, { ...pristine.dialog, "aria-modal": "true" }, "dialog: 開時に本体が aria-modal を足す");
+	assert.deepEqual(opened.center, { ...pristine.center, inert: "" }, "背面: 開時に本体が inert を足す");
+	assert.deepEqual(opened.right, { ...pristine.right, inert: "" });
+	for (const id of ["mask", "handle", "body"]) assert.deepEqual(opened[id], pristine[id], id);
+	noStyleOverride("開");
+	// マスクへの押下・Escape は本体が処理する（本プラグインは toggleSidebar を呼ばない）。
+	h.el("mask").dispatchEvent(new h.window.PointerEvent("pointerdown", { bubbles: true }));
 	h.el("msg").dispatchEvent(new h.window.PointerEvent("pointerdown", { bubbles: true }));
-	assert.equal(h.calls.toggleSidebar, 2);
+	h.document.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+	assert.equal(h.calls.toggleSidebar, 1, "open の 1 回だけ");
+	assert.deepEqual(snapshot(h.document), opened, "操作の後も属性は同じ");
 	h.close();
 });
 
-test("[§4.3 BackdropOnlyInsideFrame] frame 外（portal）の pointerdown では閉じない", async () => {
+test("[§4.4 DelegatedSessionClose] セッションを開く・作るときの閉じは本体が行う。本プラグインは購読せず、閉じた本体のドロワーを開き直さない（T856 R1）", async () => {
+	// 0.3.0-rc.4 の ui-workspace は openSession / openWorkspace（replaceMain('reveal')）で layout.selectPanel(null) を呼び、
+	// 幅 < 768 なら narrowExpanded を false にする。本プラグインが同じ切替で toggleSidebar を呼ぶと、DOM の反映前に二重に反転する。
 	const h = mount();
+	assert.equal(h.sessionListeners(), 0, "本プラグインは ctx.sessions を購読しない");
+	h.setMainSessions(["a"]);
 	await open(h);
-	const portal = h.document.createElement("div");
-	h.document.body.append(portal);
-	portal.dispatchEvent(new h.window.PointerEvent("pointerdown", { bubbles: true }));
 	assert.equal(h.calls.toggleSidebar, 1);
-	h.close();
-});
-
-test("[§4.3] Escape で閉じる（PHONE・開のみ）", async () => {
-	const h = mount();
-	h.document.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape" }));
-	assert.equal(h.calls.toggleSidebar, 0);
-	await open(h);
-	h.document.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape" }));
-	assert.equal(h.calls.toggleSidebar, 2);
-	h.close();
-});
-
-test("[§4.3 EscapeYieldsToForeground] モーダル表示中・処理済みの Escape ではドロワーを閉じない（KI-7）", async () => {
-	const h = mount();
-	await open(h);
-	// 前面のメニュー等が先に処理して preventDefault した Escape。
-	const handled = new h.window.KeyboardEvent("keydown", { key: "Escape", cancelable: true });
-	handled.preventDefault();
-	h.document.dispatchEvent(handled);
-	assert.equal(h.calls.toggleSidebar, 1);
-	// DSH の Modal は本リスナーより後に処理するため、aria-modal=true の存在で判定する。
-	const modal = h.addPortal().parentElement;
-	h.document.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-	assert.equal(h.calls.toggleSidebar, 1);
-	// モーダルが閉じた後の Escape では閉じる。
-	modal.remove();
-	h.document.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-	assert.equal(h.calls.toggleSidebar, 2);
-	h.close();
-});
-
-test("[§4.3 EscapeRefocusesFab] Escape で閉じた後、FAB が表示状態（body=closed）になってから focus する（KI-1）", async () => {
-	// happy-dom は display:none の要素にも focus できてしまうため、focus を呼んだ時点の body 属性で検査する。
-	const h = mount();
-	await open(h);
-	const fab = h.document.querySelector(".dsh-mobile-ui-fab");
-	const seen = [];
-	const original = fab.focus.bind(fab);
-	fab.focus = () => { seen.push(h.document.body.dataset.dshMobileSidebar); original(); };
-	h.document.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape" }));
+	h.openSessionInCore("b");
 	await h.flush();
-	assert.deepEqual(seen, ["closed"]);
-	assert.equal(h.document.activeElement, fab);
-	// 予約は 1 回で消費する: 後で別経路（バックドロップ）で閉じても FAB へ奪わない。
-	await open(h);
-	h.el("msg").dispatchEvent(new h.window.PointerEvent("pointerdown", { bubbles: true }));
+	assert.equal(h.el("frame").hasAttribute("data-sidebar-collapsed"), true, "本体が閉じる");
+	assert.equal(h.calls.toggleSidebar, 1, "本プラグインは toggleSidebar を呼ばない（open の 1 回だけ）");
+	// 閉じているときに切り替わっても開かない。
+	h.openSessionInCore("c");
 	await h.flush();
-	assert.deepEqual(seen, ["closed"]);
+	assert.equal(h.el("frame").hasAttribute("data-sidebar-collapsed"), true);
+	assert.equal(h.calls.toggleSidebar, 1);
 	h.close();
-	// DSH の実装どおり、data-sidebar-collapsed が再描画で後から変わる場合も、変わった後に focus する。
-	const a = mount();
-	await open(a);
-	const afab = a.document.querySelector(".dsh-mobile-ui-fab");
-	const aseen = [];
-	afab.focus = () => { aseen.push(a.document.body.dataset.dshMobileSidebar); };
-	const sync = a.ctx.layout.toggleSidebar.bind(a.ctx.layout);
-	a.ctx.layout.toggleSidebar = () => { setTimeout(sync, 5); };
-	a.document.dispatchEvent(new a.window.KeyboardEvent("keydown", { key: "Escape" }));
-	assert.deepEqual(aseen, [], "閉じが反映される前には focus しない");
-	await new Promise((r) => setTimeout(r, 20));
-	assert.deepEqual(aseen, ["closed"]);
-	a.close();
-	// 反映待ちの間に Escape が重なっても再トグルしない（開に戻さない）。
-	const b = mount();
-	await open(b);
-	const bfab = b.document.querySelector(".dsh-mobile-ui-fab");
-	const bseen = [];
-	bfab.focus = () => { bseen.push(b.document.body.dataset.dshMobileSidebar); };
-	const bsync = b.ctx.layout.toggleSidebar.bind(b.ctx.layout);
-	b.ctx.layout.toggleSidebar = () => { setTimeout(bsync, 5); };
-	b.document.dispatchEvent(new b.window.KeyboardEvent("keydown", { key: "Escape" }));
-	b.document.dispatchEvent(new b.window.KeyboardEvent("keydown", { key: "Escape" }));
-	await new Promise((r) => setTimeout(r, 20));
-	assert.equal(b.calls.toggleSidebar, 2, "open + Escape 1 回分だけ");
-	assert.deepEqual(bseen, ["closed"]);
-	b.ctx.layout.toggleSidebar = bsync;
-	// 予約が反映前に別経路の開閉で取り消された場合、その後の閉で FAB へ奪わない。
-	const c = mount();
-	await open(c);
-	const cfab = c.document.querySelector(".dsh-mobile-ui-fab");
-	const cseen = [];
-	cfab.focus = () => { cseen.push("focus"); };
-	// Escape の toggle がストアにだけ効き DOM に反映されない状況を作る（閉が失われた）。
-	c.ctx.layout.toggleSidebar = () => {};
-	c.document.dispatchEvent(new c.window.KeyboardEvent("keydown", { key: "Escape" }));
-	c.ctx.layout.toggleSidebar = () => { c.calls.toggleSidebar++; c.el("frame").setAttribute("data-sidebar-collapsed", ""); };
-	c.el("msg").dispatchEvent(new c.window.PointerEvent("pointerdown", { bubbles: true }));
-	await c.flush();
-	assert.deepEqual(cseen, [], "バックドロップで閉じたときは FAB へ移さない");
-	c.close();
-	b.close();
+});
+
+// ---- §5.2 スワイプはドロワー（frame[data-sidebar-drawer]）のときだけサイドバーを操作する ----
+test("[§5.2 NeedsCoreDrawer] 本体のドロワーが無い（旧版の DSH・frame 無し・768px 以上）ときは、右・左スワイプでサイドバーを操作しない", async () => {
+	// 幅 390 でも frame にドロワーの属性が無ければ（DSH 0.2.0 系など）操作しない。
+	const legacy = mount({ drawer: false });
+	assert.equal(legacy.document.getElementById("mask"), null);
+	swipe(legacy, legacy.el("msg"), [10, 300], [120, 300]);
+	legacy.el("frame").removeAttribute("data-sidebar-collapsed");
+	swipe(legacy, legacy.el("msg"), [300, 300], [100, 300]);
+	assert.equal(legacy.calls.toggleSidebar, 0);
+	legacy.close();
+	// frame が無いときは、右・左どちらのスワイプも何もしない。
+	const nf = mount({ withFrame: false });
+	swipe(nf, nf.el("root"), [10, 300], [120, 300]);
+	swipe(nf, nf.el("root"), [300, 300], [100, 300]);
+	assert.equal(nf.calls.toggleSidebar, 0, "frame 無し");
+	nf.close();
+	// 幅がドロワーの境界をまたぐと、本体が属性を出し入れするのに追従する（768px 以上 → ドロワー、ドロワー → 768px 以上）。
+	const w = mount({ width: 900 });
+	swipe(w, w.el("msg"), [10, 300], [120, 300]);
+	assert.equal(w.calls.toggleSidebar, 0, "900px");
+	w.setViewport({ width: 600 });
+	await w.flush();
+	swipe(w, w.el("msg"), [10, 300], [120, 300]);
+	assert.equal(w.calls.toggleSidebar, 1, "600px: ドロワー");
+	assert.equal(w.el("frame").hasAttribute("data-sidebar-collapsed"), false, "右スワイプで開いている");
+	w.setViewport({ width: 900 });
+	await w.flush();
+	swipe(w, w.el("msg"), [10, 300], [120, 300]);
+	swipe(w, w.el("msg"), [300, 300], [100, 300]);
+	assert.equal(w.calls.toggleSidebar, 1, "390 → 900 でドロワーの属性が外れたら、右・左スワイプとも何もしない");
+	w.close();
 });
 
 // ---- §5.2 スワイプ判定表 ----
@@ -209,16 +165,16 @@ test("[§5.1 SwipeOnlyInsideFrame] frame 外（portal されたモーダル）�
 	swipe(h, modal, [250, 100], [100, 100]);
 	assert.equal(h.calls.toggleSidebar, 1);
 	h.close();
-	// FAB は frame 外だが例外（タップと同じく開いてよい）。
+	// 本体のマスク（frame 内。ドロワー表示中は全面を覆う）起点の左スワイプは閉じる。
 	const f = mount();
-	await f.flush();
-	swipe(f, f.document.querySelector(".dsh-mobile-ui-fab"), [20, 20], [100, 20]);
-	assert.equal(f.calls.toggleSidebar, 1);
+	await open(f);
+	swipe(f, f.el("mask"), [300, 100], [100, 100]);
+	assert.equal(f.calls.toggleSidebar, 2);
 	f.close();
-	// frame が無いときはガードを掛けない（§3 SafeDegrade の範囲限定どおり、従来の判定に任せる）。
+	// frame が無いときは、ドロワーの状態を決められないので何もしない（SafeDegrade）。
 	const n = mount({ withFrame: false });
 	swipe(n, n.addPortal(), [20, 100], [100, 100]);
-	assert.equal(n.calls.toggleSidebar, 1);
+	assert.equal(n.calls.toggleSidebar, 0);
 	n.close();
 });
 
@@ -243,14 +199,13 @@ test("[§5.1 DropSwipeOnViewportChange] 回転・幅変化・判定条件の変�
 	t.end([120, 300]);
 	assert.equal(c.calls.toggleSidebar, 0, "COARSE の change");
 	c.close();
-	// PHONE の境界をまたぐ回転（900→390）でも捨てる。PHONE の change は必ず幅の変化を伴うため、
-	// resize 側の破棄と区別できない（phoneMedia の監視は resize が来ない環境への備えで、ここでは個別に検査できない）。
+	// ドロワーの境界をまたぐ回転（900→390）でも捨てる（幅の変化を伴うので resize 側の破棄で足りる）。
 	const p = mount({ width: 900 });
 	t = touchStart(p, p.el("msg"), [10, 300]);
 	p.setViewport({ width: 390 });
 	await p.flush();
 	t.end([120, 300]);
-	assert.equal(p.calls.toggleSidebar, 0, "PHONE の change");
+	assert.equal(p.calls.toggleSidebar, 0, "ドロワーの境界をまたぐ幅の変化");
 	p.close();
 });
 
@@ -595,16 +550,15 @@ test("[§6] body 直下の固定オーバーレイに座標補正の印を付け
 });
 
 test("[§7] dispose ですべての DOM 介入を撤去する", async () => {
-	const h = mount();
+	let pristine = null;
+	const h = mount({ beforeApply: ({ document }) => { pristine = snapshot(document); } });
 	await h.flush();
 	h.dispose();
 	const d = h.document;
 	assert.equal(d.querySelector("style[data-plugin=dsh-mobile-ui]"), null);
-	assert.equal(d.querySelector(".dsh-mobile-ui-fab"), null);
-	assert.equal(d.body.dataset.dshMobileSidebar, undefined);
 	assert.equal(d.documentElement.style.getPropertyValue("--dsh-mobile-vvh"), "");
 	assert.equal(d.documentElement.style.getPropertyValue("--dsh-mobile-vvtop"), "");
-	assert.equal(h.el("side").inert, false);
+	assert.deepEqual(snapshot(d), pristine, "本体の DOM（属性）は適用前のまま");
 	swipe(h, h.el("msg"), [10, 300], [120, 300]);
 	assert.equal(h.calls.toggleSidebar, 0, "リスナーも外れる");
 	h.close();
@@ -689,61 +643,6 @@ test("[§4.4 NoRenameOnDoubleTap] COARSE ではセッション行の dblclick �
 	drow.children[1].dispatchEvent(new d.window.MouseEvent("dblclick", { bubbles: true, cancelable: true }));
 	assert.equal(drenamed, 1);
 	d.close();
-});
-
-test("[§4.4 CloseOnSessionSwitch] PHONE でドロワーが開いているとき、表示中のセッションが変わったら閉じる（T309-C）", async () => {
-	const h = mount();
-	h.setMainSessions(["a"]);
-	await open(h);
-	assert.equal(h.calls.toggleSidebar, 1);
-	// 一覧の他の更新（表示中は同じ）では閉じない。
-	h.setMainSessions(["a"], ["b"]);
-	assert.equal(h.calls.toggleSidebar, 1);
-	// replaceMain: 新参照の retain（一瞬 2 件）→ 旧参照の release。閉じるのは 1 回だけ。
-	h.setMainSessions(["a", "b"]);
-	await h.flush();
-	assert.equal(h.calls.toggleSidebar, 2);
-	assert.equal(h.document.body.dataset.dshMobileSidebar, "closed");
-	h.setMainSessions(["b"]);
-	assert.equal(h.calls.toggleSidebar, 2);
-	// 閉じているときに切り替わっても開かない（toggle を呼ばない）。
-	h.setMainSessions(["c"]);
-	assert.equal(h.calls.toggleSidebar, 2);
-	h.close();
-	// DSH の実装どおり、閉が再描画で後から DOM に反映される場合: 反映前に a→b→c と続けて切り替わっても、
-	// 2 回目のトグルで開き直さない（独立レビューの指摘）。
-	const a = mount();
-	a.setMainSessions(["a"]);
-	await open(a);
-	const sync = a.ctx.layout.toggleSidebar.bind(a.ctx.layout);
-	a.ctx.layout.toggleSidebar = () => { a.calls.toggleSidebar++; setTimeout(sync, 5); };
-	a.setMainSessions(["a", "b"]);
-	a.setMainSessions(["b"]);
-	a.setMainSessions(["b", "c"]);
-	await new Promise((r) => setTimeout(r, 20));
-	assert.equal(a.calls.toggleSidebar, 3, "open 1 回 + 閉 1 回（偽装の sync 呼出も数える）");
-	assert.equal(a.document.body.dataset.dshMobileSidebar, "closed");
-	a.close();
-	// PHONE でなければ（768–1023px は DSH 本体の挙動に任せる）閉じない。
-	const w = mount({ width: 900 });
-	w.setMainSessions(["a"]);
-	w.ctx.layout.toggleSidebar();
-	w.setMainSessions(["b"]);
-	assert.equal(w.calls.toggleSidebar, 1);
-	w.close();
-});
-
-test("[§3 OptionalSessions] ctx.sessions が無くても他の機能は動き、dispose で購読を外す（T309-C）", async () => {
-	const h = mount({ withSessions: false });
-	h.document.querySelector(".dsh-mobile-ui-fab").click();
-	await h.flush();
-	assert.equal(h.document.body.dataset.dshMobileSidebar, "open");
-	h.close();
-	const t = mount();
-	assert.equal(t.sessionListeners(), 1);
-	t.dispose();
-	assert.equal(t.sessionListeners(), 0, "dispose で購読解除");
-	t.close();
 });
 
 // ---- §6.1 入力欄の自動フォーカス（T310） ----
